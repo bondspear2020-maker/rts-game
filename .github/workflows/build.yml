@@ -1,0 +1,61 @@
+name: Сборка установщика
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  GODOT_VERSION: "4.7.2"
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Получить код
+        uses: actions/checkout@v4
+
+      - name: Скачать Godot и шаблоны экспорта
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $v = $env:GODOT_VERSION
+          $base = "https://github.com/godotengine/godot/releases/download/$v-stable"
+          Invoke-WebRequest "$base/Godot_v$v-stable_win64.exe.zip" -OutFile godot.zip
+          Expand-Archive godot.zip -DestinationPath "$env:RUNNER_TEMP\godot"
+          Invoke-WebRequest "$base/Godot_v$v-stable_export_templates.tpz" -OutFile templates.zip
+          Expand-Archive templates.zip -DestinationPath "$env:RUNNER_TEMP\tpl"
+          $dest = "$env:APPDATA\Godot\export_templates\$v.stable"
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          Move-Item "$env:RUNNER_TEMP\tpl\templates\*" $dest
+          Remove-Item godot.zip, templates.zip
+
+      - name: Экспорт игры в .exe
+        shell: pwsh
+        run: |
+          $v = $env:GODOT_VERSION
+          $godot = "$env:RUNNER_TEMP\godot\Godot_v$v-stable_win64_console.exe"
+          New-Item -ItemType Directory -Force build | Out-Null
+          & $godot --headless --import
+          & $godot --headless --export-release "Windows Desktop" build/RTSGame.exe
+          if (-not (Test-Path build/RTSGame.exe)) { Write-Error "Экспорт не создал RTSGame.exe"; exit 1 }
+
+      - name: Установить Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Собрать установщик
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\rts-game.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Сохранить установщик
+        uses: actions/upload-artifact@v4
+        with:
+          name: RTSGame-Setup
+          path: build/installer/*.exe
+          if-no-files-found: error
